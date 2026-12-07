@@ -1,0 +1,24 @@
+{
+  "$schema": "https://recomp.fyi/schema/v1.json",
+  "game": "Harry Potter and the Prisoner of Azkaban",
+  "system": "Xbox",
+  "type": "recomp",
+  "original": [
+    { "region": "Europe", "revision": "1", "sha1": "c8841e3c1d2d5ec20dbe286e5bec9bb5104b41f9" },
+    { "region": "USA", "revision": "2", "sha1": "51b09e01169fda86f2cb7e5ce45ee80a10268918" }
+  ],
+  "project": "HP: Prisoner of Azkaban Xbox Recomp",
+  "status": "released",
+  "targets": ["Windows"],
+  "toolchain": "xboxrecomp",
+  "approach": "Static recompilation of the XBE to C, Direct3D 8 on a Direct3D 12 renderer, native kernel, sound and input",
+  "maintainers": [{ "name": "MiddleDucky", "link": "https://github.com/MiddleDucky" }],
+  "links": [
+    { "label": "Releases", "url": "https://github.com/MiddleDucky/HP-POA-Xbox-Recomp/releases" },
+    { "label": "Issues", "url": "https://github.com/MiddleDucky/HP-POA-Xbox-Recomp/issues" }
+  ],
+  "help": ["Play-testing and bug reports", "Testing on lower-end PCs"],
+  "tags": ["harry-potter", "ea", "pal", "ntsc"],
+  "notes": "Plays start to finish from the NTSC-U or PAL disc. Windows 10/11 (Linux through Proton or Wine with vkd3d). No game content included: needs the files from your own disc.",
+  "x-title-id": "4541004C"
+}
