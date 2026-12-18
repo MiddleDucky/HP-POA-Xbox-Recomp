@@ -599,7 +599,21 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     /* Step 4: Set game directory for file I/O path translation */
     {
         extern void xbox_path_init(const char *game_dir, const char *save_dir);
-        xbox_path_init(YOUR_GAME_DIR, NULL);
+        /* the kernel's own disk (partition images, T:, U:, Z:): %LOCALAPPDATA%\xboxrecomp as before, or under
+         * RecompLauncher, which keeps everything a game writes in its own folder, RECOMPLAUNCHER_DATA\xboxrecomp */
+        WCHAR rl_data[MAX_PATH];
+        char save_dir[MAX_PATH * 3];  /* UTF-8, as xbox_path_init reads it */
+        DWORD rl_n = GetEnvironmentVariableW(L"RECOMPLAUNCHER_DATA", rl_data, MAX_PATH - 12);
+        if (rl_n && rl_n < MAX_PATH - 12) {
+            wcscat_s(rl_data, MAX_PATH, L"\\xboxrecomp");
+            WideCharToMultiByte(CP_UTF8, 0, rl_data, -1, save_dir, (int)sizeof save_dir, NULL, NULL);
+        } else {
+            save_dir[0] = 0;
+        }
+        if (save_dir[0])
+            xbox_path_init(YOUR_GAME_DIR, save_dir);
+        else
+            xbox_path_init(YOUR_GAME_DIR, NULL);
     }
 
     /* Step 5: Initialize kernel bridge (thunk table in Xbox memory) */
