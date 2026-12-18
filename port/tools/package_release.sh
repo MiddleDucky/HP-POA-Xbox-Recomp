@@ -6,6 +6,7 @@
 #   bin\shadercache\base_shaders.bin  shaders compiled ahead (read only; the player's own go in shaders.bin)
 #   README.txt                        requirements, installing, controls, PC Settings
 #   CHANGES.txt                       what changed in each release
+#   recomplauncher.json               how RecompLauncher sets the game up and starts it (from the repo's top)
 #   licenses\                         the licences of the code built into the executables
 # and zips the folder as dist/hppoa_v<version>_windows.zip, laid out as the CoS and PS ports are (v0.2.0): all the
 # program is in bin\ but the launcher. Players put their game\ folder beside the launcher; saves\ is made there on
@@ -41,6 +42,7 @@ cp -f build-release/hppoa_launcher.exe "$dist/"
 cp -f build-release/hppoa.exe "$dist/bin/"
 cp -f README.txt "$dist/"
 cp -f CHANGES.txt "$dist/"
+cp -f "$port/../recomplauncher.json" "$dist/"
 # licence texts: the LGPL code from xemu (src/apu, src/nv2a) is linked into hppoa.exe, and the LGPL requires a copy
 # of the licence with every binary; the MIT code built in keeps its notices: xboxrecomp, SCDA's renderer, Dear ImGui;
 # the launcher title's font, Magic School One (FontMesa), its own terms
@@ -87,7 +89,8 @@ rm -f "$zip"
 python3 - "$dist" "$zip" <<'PY'
 import os, sys, zipfile
 src, out = sys.argv[1], sys.argv[2]
-ship = ["hppoa_launcher.exe", "bin/hppoa.exe", "README.txt", "CHANGES.txt", "bin/shadercache/base_shaders.bin"]
+ship = ["hppoa_launcher.exe", "bin/hppoa.exe", "README.txt", "CHANGES.txt", "recomplauncher.json",
+        "bin/shadercache/base_shaders.bin"]
 ship += ["licenses/" + f for f in sorted(os.listdir(os.path.join(src, "licenses")))]
 with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
     for rel in ship:

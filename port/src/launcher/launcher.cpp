@@ -409,6 +409,10 @@ void FitSize(Settings& s) {
 // bin\hppoa.exe (or hppoa.exe beside this one: BinLayout), with run_win.sh's environment
 std::string FilesLogLine();
 
+// --play (RecompLauncher): the game's process kept, so this one waits for it and hands on its exit code
+bool g_keep_game = false;
+HANDLE g_game = nullptr;
+
 bool StartGame() {
     const std::pair<const wchar_t*, const wchar_t*> kEnv[] = {
         {L"RECOMP_TITLE_KEVENTS", L"1"}, {L"RECOMP_VBLANK", L"1"},       {L"RECOMP_AC97_READY", L"1"},
@@ -449,7 +453,8 @@ bool StartGame() {
     if (log != INVALID_HANDLE_VALUE) CloseHandle(log);
     if (!ok) return false;
     CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
+    if (g_keep_game) g_game = pi.hProcess;
+    else CloseHandle(pi.hProcess);
     return true;
 }
 
@@ -1050,9 +1055,373 @@ bool DrawPage(Settings& s, std::string& error, FilesAction& files) {
     return play;
 }
 
+// ── RecompLauncher ──────────────────────────────────────────────────────────────────────────────────────────────────
+// Only with these arguments; started without them, the launcher is as before.
+//   --play                 Play starts the game at once, as with the page turned off, and waits for it: its exit code
+//                          is this one's. The page still opens when the game files are not whole or not unpacked
+//   --prepare [--game=P]   no window: the player's copy P (an .iso / .xiso disc image, or a folder with default.xbe)
+//                          into game\, every file checked against the disc's, then the exit code. Lines on stdout:
+//                          "progress <0-1> <text>", and "wrong-input game <why>" for a copy that is not the game.
+//                          Without P it checks what game\ already holds (RecompLauncher's keeps_copy).
+// bin\prepared.txt names the copy game\ was last set up from; it is written only once every file is whole, and removed
+// before a new copy goes in, so a setup that was stopped part-way never reads as finished. bin\prepare.lock is held
+// open (deleted when closed, however the process ends) so two setups never write game\ at once.
+
+struct Args {
+    bool play = false, prepare = false;
+    std::wstring game;
+};
+
+// the command line as Windows splits it (quotes, backslashes before a quote), without shell32
+std::vector<std::wstring> SplitCommandLine(const wchar_t* p) {
+    std::vector<std::wstring> out;
+    while (*p) {
+        while (*p == L' ' || *p == L'\t') p++;
+        if (!*p) break;
+        std::wstring a;
+        bool quoted = false;
+        for (; *p && (quoted || (*p != L' ' && *p != L'\t')); p++) {
+            if (*p == L'\\') {
+                size_t n = 0;
+                while (p[n] == L'\\') n++;
+                if (p[n] == L'"') {
+                    a.append(n / 2, L'\\');
+                    if (n % 2) a += L'"';
+                    else quoted = !quoted;
+                    p += n;
+                } else {
+                    a.append(n, L'\\');
+                    p += n - 1;
+                }
+            } else if (*p == L'"') {
+                quoted = !quoted;
+            } else {
+                a += *p;
+            }
+        }
+        out.push_back(a);
+    }
+    return out;
+}
+
+Args ParseArgs() {
+    Args args;
+    std::vector<std::wstring> v = SplitCommandLine(GetCommandLineW());
+    for (size_t i = 1; i < v.size(); i++) {
+        if (v[i] == L"--play") args.play = true;
+        else if (v[i] == L"--prepare") args.prepare = true;
+        else if (v[i].rfind(L"--game=", 0) == 0) args.game = v[i].substr(7);
+        else if (v[i] == L"--game" && i + 1 < v.size()) args.game = v[++i];
+    }
+    return args;
+}
+
+int WaitGame() {
+    if (!g_game) return 0;
+    DWORD code = 0;
+    WaitForSingleObject(g_game, INFINITE);
+    GetExitCodeProcess(g_game, &code);
+    CloseHandle(g_game);
+    g_game = nullptr;
+    return int(code);
+}
+
+HANDLE g_out = nullptr;
+
+// a line on stdout, UTF-8 (RecompLauncher reads the setup step's output; a console when run by hand)
+void Out(const std::string& line) {
+    if (!g_out) {
+        g_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if (!g_out || g_out == INVALID_HANDLE_VALUE) {
+            g_out = INVALID_HANDLE_VALUE;
+            if (AttachConsole(ATTACH_PARENT_PROCESS))
+                g_out = CreateFileW(L"CONOUT$", GENERIC_WRITE, FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        }
+    }
+    if (g_out == INVALID_HANDLE_VALUE) return;
+    std::string l = line + "\n";
+    DWORD put = 0;
+    WriteFile(g_out, l.data(), DWORD(l.size()), &put, nullptr);
+}
+
+void Progress(double f, const std::string& text) {
+    char n[16];
+    std::snprintf(n, sizeof n, "%.3f", std::clamp(f, 0.0, 1.0));
+    Out(std::string("progress ") + n + " " + text);
+}
+
+// one line for the player, the error text of the unpack or check (wide) as UTF-8
+std::string Line(const WCHAR* w) {
+    std::string s = Narrow(w);
+    for (char& c : s)
+        if (c == '\r' || c == '\n') c = ' ';
+    return Trim(s);
+}
+
+std::wstring PreparedPath() { return BinDir() + L"prepared.txt"; }
+
+std::wstring FullPath(const std::wstring& p) {
+    wchar_t buf[MAX_PATH];
+    DWORD n = GetFullPathNameW(p.c_str(), MAX_PATH, buf, nullptr);
+    std::wstring f = n && n < MAX_PATH ? std::wstring(buf, n) : p;
+    while (f.size() > 3 && (f.back() == L'\\' || f.back() == L'/')) f.pop_back();
+    return f;
+}
+
+bool IsFolder(const std::wstring& p) {
+    DWORD a = GetFileAttributesW(p.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+// the copy as prepared.txt keeps it: its path, and the size and time of the image (or of a folder's default.xbe)
+std::string CopySignature(const std::wstring& copy) {
+    std::wstring f = FullPath(copy), probe = IsFolder(f) ? f + L"\\default.xbe" : f;
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(probe.c_str(), GetFileExInfoStandard, &a)) return {};
+    char buf[96];
+    std::snprintf(buf, sizeof buf, " %llu %llu",
+                  (unsigned long long)(((ULONGLONG)a.nFileSizeHigh << 32) | a.nFileSizeLow),
+                  (unsigned long long)(((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) |
+                                       a.ftLastWriteTime.dwLowDateTime));
+    return Narrow(f) + buf;
+}
+
+std::string ReadPrepared() {
+    std::ifstream f(Narrow(PreparedPath()));
+    std::string l;
+    std::getline(f, l);
+    return Trim(l);
+}
+
+// game\ whole by the last full check, its sizes right now, and set up from this copy (any, with no copy given)
+bool AlreadySetUp(const std::string& sig) {
+    const std::string prepared = ReadPrepared();
+    if (prepared.empty() || (!sig.empty() && prepared != sig)) return false;
+    DetectEdition();
+    if (g_edition != GAME_EDITION_NTSC && g_edition != GAME_EDITION_PAL) return false;
+    Stamp st = ReadStamp();
+    if (!st.valid || !st.damaged.empty()) return false;
+    GameCheck c{};
+    return gamefiles_Check(GameDir().c_str(), FALSE, &c) && c.missing + c.wrong_size + c.wrong_content == 0;
+}
+
+// progress lines while a worker thread runs: done / total of the step, mapped into [from, to]
+template <class Done, class Total>
+void Follow(HANDLE thread, double from, double to, const std::string& text, Done done, Total total) {
+    double shown = -1;
+    ULONGLONG last = 0;
+    for (;;) {
+        bool over = WaitForSingleObject(thread, 500) == WAIT_OBJECT_0;
+        double t = double(total()), f = t > 0 ? double(done()) / t : 0;
+        ULONGLONG now = GetTickCount64();
+        if (over) break;
+        if (f - shown >= 0.01 || now - last >= 30000) {
+            char gb[64];
+            std::snprintf(gb, sizeof gb, " (%.2f of %.2f GB)", double(done()) / 1e9, t / 1e9);
+            Progress(from + (to - from) * f, text + (t > 0 ? gb : ""));
+            shown = f;
+            last = now;
+        }
+    }
+    CloseHandle(thread);
+}
+
+// a folder copy: the disc's files (the edition's list) copied into game\ where missing or of another size,
+// default.xbe last. FALSE with why when it could not
+struct FolderCopy {
+    std::wstring from;
+    volatile LONG64 done = 0;
+    LONG64 total = 0;
+    std::wstring error;
+    bool ok = false;
+};
+FolderCopy g_fcopy;
+
+bool MakeDirs(const std::wstring& dir) {
+    for (size_t i = dir.find(L'\\', 3); ; i = dir.find(L'\\', i + 1)) {
+        std::wstring part = dir.substr(0, i);
+        if (!CreateDirectoryW(part.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) return false;
+        if (i == std::wstring::npos) return true;
+    }
+}
+
+LONG64 SizeOf(const std::wstring& p) {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a) || (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+        return -1;
+    return LONG64(((ULONGLONG)a.nFileSizeHigh << 32) | a.nFileSizeLow);
+}
+
+std::wstring Wide(const char* s) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, nullptr, 0);
+    std::wstring w(size_t(std::max(n, 1) - 1), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s, -1, w.data(), n);
+    return w;
+}
+
+DWORD WINAPI FolderCopyThread(void*) {
+    FolderCopy& fc = g_fcopy;
+    const std::wstring to = GameDir();
+    std::vector<int> todo;
+    int xbe = -1;
+    for (int i = 0; i < gamefiles_Count(); i++) {
+        const std::wstring name = Wide(gamefiles_Name(i));
+        LONG64 n = SizeOf(fc.from + L"\\" + name);
+        if (n < 0) continue;  // not in the copy: the check names it
+        fc.total += n;
+        if (SizeOf(to + L"\\" + name) == n) {
+            fc.done += n;
+            continue;
+        }
+        if (!_wcsicmp(name.c_str(), L"default.xbe")) xbe = i;
+        else todo.push_back(i);
+    }
+    if (xbe >= 0) todo.push_back(xbe);
+    for (int i : todo) {
+        const std::wstring name = Wide(gamefiles_Name(i)), src = fc.from + L"\\" + name, dst = to + L"\\" + name;
+        const size_t slash = dst.find_last_of(L'\\');
+        if (!MakeDirs(dst.substr(0, slash)) || !CopyFileW(src.c_str(), dst.c_str(), FALSE)) {
+            fc.error = L"Could not copy " + name + L" into the game folder (error " + std::to_wstring(GetLastError()) +
+                       L").";
+            return 0;
+        }
+        fc.done += SizeOf(dst);
+    }
+    fc.ok = true;
+    return 0;
+}
+
+// the copy into game\: an image unpacked, a folder's files copied. Returns 0, or the exit code with the reason printed
+int PutCopy(const std::wstring& copy, double from, double to) {
+    const std::wstring full = FullPath(copy);
+    if (IsFolder(full)) {
+        if (!_wcsicmp(full.c_str(), FullPath(GameDir()).c_str())) return 0;  // the game folder itself
+        int ed = gamefiles_DetectEdition(full.c_str());
+        if (ed != GAME_EDITION_NTSC && ed != GAME_EDITION_PAL) {
+            Out(ed == GAME_EDITION_NONE ? "wrong-input game That folder has no default.xbe. Pick the folder with the "
+                                          "game's files, or its disc image."
+                                        : "wrong-input game That isn't the NTSC-US or PAL (Europe) disc of Harry Potter "
+                                          "and the Prisoner of Azkaban.");
+            return 2;
+        }
+        gamefiles_SetEdition(ed);
+        g_fcopy = FolderCopy{};
+        g_fcopy.from = full;
+        HANDLE t = CreateThread(nullptr, 0, FolderCopyThread, nullptr, 0, nullptr);
+        if (!t) return 1;
+        Follow(t, from, to, "Copying the game files", [] { return g_fcopy.done; }, [] { return g_fcopy.total; });
+        if (!g_fcopy.ok) {
+            Out(Narrow(g_fcopy.error));
+            return 1;
+        }
+        return 0;
+    }
+    g_unpack = Unpack{};
+    g_unpack.dir = GameDir();
+    g_unpack.image = full;
+    HANDLE t = CreateThread(nullptr, 0, UnpackThread, nullptr, 0, nullptr);
+    if (!t) return 1;
+    Follow(t, from, to, "Unpacking the disc image", [] { return g_unpack.p.done; }, [] { return g_unpack.p.total; });
+    if (!g_unpack.ok) {
+        // nothing counted: the image could not be read as an Xbox disc with a default.xbe
+        if (g_unpack.p.total == 0)
+            Out("wrong-input game " + Line(g_unpack.p.error) + " Pick the game's .iso / .xiso, or its folder.");
+        else
+            Out(Line(g_unpack.p.error));
+        return g_unpack.p.total == 0 ? 2 : 1;
+    }
+    return 0;
+}
+
+int Prepare(const std::wstring& copy) {
+    MoveIntoBin();  // as a start without arguments: a v0.1.0 folder's settings and file check into bin\ first
+    CreateDirectoryW(BinDir().c_str(), nullptr);
+    CreateDirectoryW(GameDir().c_str(), nullptr);
+    HANDLE lock = CreateFileW((BinDir() + L"prepare.lock").c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS,
+                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, nullptr);
+    if (lock == INVALID_HANDLE_VALUE) {
+        Out("Another setup of the game is running. Wait for it to finish, then try again.");
+        return 1;
+    }
+    struct Unlock {
+        HANDLE h;
+        ~Unlock() { CloseHandle(h); }
+    } unlock{lock};
+
+    Progress(0, "Looking at the game folder");
+    if (!copy.empty() && GetFileAttributesW(copy.c_str()) == INVALID_FILE_ATTRIBUTES) {
+        Out("wrong-input game That file or folder can't be found any more. Pick your copy of the game again.");
+        return 2;
+    }
+    const std::string sig = copy.empty() ? std::string() : CopySignature(copy);
+    if (AlreadySetUp(sig)) {
+        Progress(1, "Already set up");
+        return 0;
+    }
+    if (copy.empty() && GetFileAttributesW((GameDir() + L"\\default.xbe").c_str()) == INVALID_FILE_ATTRIBUTES) {
+        Out("The game files aren't set up yet. Pick your copy of the game (its .iso / .xiso, or its folder).");
+        return 1;
+    }
+    // a new copy, or a run that was stopped: nothing reads as finished until the end
+    if (!copy.empty()) {
+        DeleteFileW(PreparedPath().c_str());
+        DeleteFileW(StampPath().c_str());
+    }
+    for (int round = 0;; round++) {
+        double check_from = 0;
+        if (!copy.empty()) {
+            if (int r = PutCopy(copy, 0, 0.6)) return r;
+            check_from = 0.6;
+        }
+        DetectEdition();
+        if (g_edition != GAME_EDITION_NTSC && g_edition != GAME_EDITION_PAL) {
+            const char* why = g_edition == GAME_EDITION_NONE ? "The game folder has no default.xbe."
+                                                             : "This isn't the NTSC-US or PAL (Europe) disc of Harry "
+                                                               "Potter and the Prisoner of Azkaban.";
+            Out(copy.empty() ? std::string(why) : std::string("wrong-input game ") + why);
+            return copy.empty() ? 1 : 2;
+        }
+        g_check.c = GameCheck{};
+        g_check.contents = TRUE;
+        g_check.finished = FALSE;
+        HANDLE t = CreateThread(nullptr, 0, CheckThread, nullptr, 0, nullptr);
+        if (!t) return 1;
+        Follow(t, check_from, 1.0, "Checking every game file against the disc's", [] { return g_check.c.done; },
+               [] { return g_check.c.total; });
+        FinishCheck();
+        if (!g_check.finished) {
+            Out("The game files could not be checked: " + Line(g_check.c.error));
+            return 1;
+        }
+        if (FilesWhole()) break;
+        // damaged ones written again from the copy once (a copy stopped part-way, say); still wrong, the copy is
+        if (copy.empty() || round > 0) {
+            Out(Trim(FilesLogLine().substr(8)));
+            Out(copy.empty() ? "Some game files are damaged or missing. Pick your copy of the game to write them again."
+                             : "wrong-input game Some files of this copy don't match the disc's (named above). "
+                               "Dump the disc again, or pick another copy.");
+            return copy.empty() ? 1 : 2;
+        }
+        gamefiles_RemoveDamaged(GameDir().c_str(), &g_check.c);
+    }
+    {
+        std::ofstream f(Narrow(PreparedPath()), std::ios::trunc);
+        f << (sig.empty() ? std::string("game folder") : sig) << "\n"
+          << "# hppoa_launcher.exe --prepare: the copy the game folder was set up from, written once every file was "
+             "whole\n";
+    }
+    Progress(1, std::string("Ready: ") + EditionLabel() + " game files, all match the disc");
+    return 0;
+}
+
 }  // namespace
 
 int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
+    // RecompLauncher's setup step: no window at all (see Prepare)
+    const Args args = ParseArgs();
+    if (args.prepare) return Prepare(args.game);
+    const bool play = args.play;  // RecompLauncher's Play: straight to the game, as with the page turned off
+    g_keep_game = play;
     CoInitializeEx(nullptr, COINIT_MULTITHREADED);
     MoveIntoBin();  // xboxrecomp (hppoa): an update over a v0.1.0 folder keeps its settings, file check and shaders
     // xboxrecomp: a disc image to unpack first shows its progress page even with the settings page turned off
@@ -1074,9 +1443,10 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
     }
     // the page was turned off: straight to the game with the saved settings, unless Shift is held or a file is wrong
     bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
-    if (!unpacking && !checking && !Load().show && FilesOk() && !shift && StartGame()) {
+    const bool page = Load().show;  // read first: FilesOk reads the file's files_problems_hidden
+    if (!unpacking && !checking && (play || !page) && FilesOk() && !shift && StartGame()) {
         CoUninitialize();
-        return 0;
+        return WaitGame();  // 0 at once without --play
     }
     SetProcessDPIAware();
     WNDCLASSEXW wc{sizeof(wc), CS_CLASSDC, WndProc, 0, 0, inst, LoadIconW(inst, MAKEINTRESOURCEW(1)), LoadCursorW(nullptr, MAKEINTRESOURCEW(32512)),
@@ -1154,7 +1524,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE, LPSTR, int show) {
                 checking = false;
                 FinishCheck();
                 // the page was turned off: on to the game as before, when every file is whole
-                if (g_check.finished && FilesOk() && !s.show && !shift && StartGame()) started = true;
+                if (g_check.finished && FilesOk() && (play || !s.show) && !shift && StartGame()) started = true;
             }
         } else if (FilesAction files = FilesAction::None; DrawPage(s, error, files)) {
             WCHAR image[MAX_PATH];
@@ -1204,5 +1574,5 @@ done:
     if (g_dev) g_dev->Release();
     DestroyWindow(hwnd);
     CoUninitialize();
-    return 0;
+    return WaitGame();  // 0 at once without --play
 }
