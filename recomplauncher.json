@@ -1,0 +1,199 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "repo": "MiddleDucky/HP-POA-Xbox-Recomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Harry Potter and the Prisoner of Azkaban Xbox disc, North American (NTSC-U) or European (PAL): its disc image (.iso / .xiso), or a folder with default.xbe.",
+      "help": "The disc's files are unpacked into the game's folder and each one is checked against the disc's.",
+      "formats": [
+        { "type": "file", "extensions": ["iso", "xiso"] },
+        { "type": "folder" }
+      ],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" },
+      "dumps": [
+        { "name": "USA", "size": 7825162240, "crc32": "1657d3ff" },
+        { "name": "Europe", "size": 7825162240, "crc32": "4854a8e1" }
+      ]
+    }
+  ],
+  "start": {
+    "program": ["hppoa_launcher.exe"],
+    "args": ["--play"]
+  },
+  "prepare": {
+    "program": ["hppoa_launcher.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "The game files from your disc, checked against the disc's",
+    "done": ["{install}/game/default.xbe", "{install}/bin/prepared.txt"],
+    "keeps_copy": true
+  },
+  "saves": ["{install}/saves", "{install}/bin/tutorials_seen.txt"],
+  "folders": {
+    "game": [{ "path": "{install}/game" }],
+    "logs": [{ "path": "{install}/bin/logs" }]
+  },
+  "config": [
+    {
+      "id": "main",
+      "format": "toml",
+      "file": [{ "path": "{install}/bin/hppoa.toml" }]
+    }
+  ],
+  "settings": [
+    {
+      "id": "display_mode",
+      "label": "Display Mode",
+      "group": "Display",
+      "help": "Alt+Enter switches between windowed and borderless in the game.",
+      "choices": [
+        { "label": "Windowed", "set": { "display_mode": "'windowed'" } },
+        { "label": "Borderless", "set": { "display_mode": "'borderless'" } },
+        { "label": "Fullscreen", "set": { "display_mode": "'fullscreen'" } }
+      ],
+      "defaults": { "display_mode": "'windowed'" }
+    },
+    {
+      "id": "aspect",
+      "label": "Aspect Ratio",
+      "group": "Display",
+      "help": "16:9 draws the wider picture, with the HUD at the screen's edges. 4:3 is the console's.",
+      "choices": [
+        { "label": "4:3", "set": { "aspect": "'4:3'" } },
+        { "label": "16:9", "set": { "aspect": "'16:9'" } },
+        { "label": "Stretched 4:3", "set": { "aspect": "'stretch'" } }
+      ],
+      "defaults": { "aspect": "'4:3'" }
+    },
+    {
+      "id": "frame_rate",
+      "label": "Frame Rate",
+      "group": "Display",
+      "help": "30 is the game's own. The game clock follows real time at either.",
+      "choices": [
+        { "label": "60 fps", "set": { "frame_rate": "60" } },
+        { "label": "30 fps", "set": { "frame_rate": "30" } }
+      ],
+      "defaults": { "frame_rate": "60" }
+    },
+    {
+      "id": "vsync",
+      "label": "V-Sync",
+      "group": "Display",
+      "choices": [
+        { "label": "On", "set": { "vsync": "true" } },
+        { "label": "Off", "set": { "vsync": "false" } }
+      ],
+      "defaults": { "vsync": "true" }
+    },
+    {
+      "id": "internal_height",
+      "label": "Internal Resolution",
+      "group": "Graphics",
+      "help": "The lines the 3D is drawn at. 480 is the Xbox's.",
+      "choices": [
+        { "label": "Follow Window", "set": { "internal_height": "0" } },
+        { "label": "480 (Xbox)", "set": { "internal_height": "480" } },
+        { "label": "960 (2x)", "set": { "internal_height": "960" } },
+        { "label": "1440 (3x)", "set": { "internal_height": "1440" } },
+        { "label": "2160 (4.5x)", "set": { "internal_height": "2160" } }
+      ],
+      "defaults": { "internal_height": "0" }
+    },
+    {
+      "id": "msaa",
+      "label": "MSAA",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Off", "set": { "msaa": "0" } },
+        { "label": "2x", "set": { "msaa": "2" } },
+        { "label": "4x", "set": { "msaa": "4" } },
+        { "label": "8x", "set": { "msaa": "8" } }
+      ],
+      "defaults": { "msaa": "0" }
+    },
+    {
+      "id": "smaa",
+      "label": "SMAA",
+      "group": "Graphics",
+      "help": "Anti-aliasing over the finished picture. Works with MSAA.",
+      "choices": [
+        { "label": "Off", "set": { "smaa": "false" } },
+        { "label": "On", "set": { "smaa": "true" } }
+      ],
+      "defaults": { "smaa": "false" }
+    },
+    {
+      "id": "anisotropic_filtering",
+      "label": "Anisotropic Filtering",
+      "group": "Graphics",
+      "choices": [
+        { "label": "Game's", "set": { "anisotropic_filtering": "0" } },
+        { "label": "2x", "set": { "anisotropic_filtering": "2" } },
+        { "label": "4x", "set": { "anisotropic_filtering": "4" } },
+        { "label": "8x", "set": { "anisotropic_filtering": "8" } },
+        { "label": "16x", "set": { "anisotropic_filtering": "16" } }
+      ],
+      "defaults": { "anisotropic_filtering": "0" }
+    },
+    {
+      "id": "language",
+      "label": "Language",
+      "group": "Game",
+      "help": "The PAL disc has all five. The NTSC-U disc is English only.",
+      "choices": [
+        { "label": "English", "set": { "language": "'english'" } },
+        { "label": "French", "set": { "language": "'french'" } },
+        { "label": "German", "set": { "language": "'german'" } },
+        { "label": "Spanish", "set": { "language": "'spanish'" } },
+        { "label": "Italian", "set": { "language": "'italian'" } }
+      ],
+      "defaults": { "language": "'english'" }
+    },
+    {
+      "id": "skip_intro",
+      "label": "Skip the Logo Movies",
+      "group": "Game",
+      "help": "The EA and Warner Bros. logos at start.",
+      "choices": [
+        { "label": "Off", "set": { "skip_intro": "false" } },
+        { "label": "On", "set": { "skip_intro": "true" } }
+      ],
+      "defaults": { "skip_intro": "false" }
+    },
+    {
+      "id": "speakers",
+      "label": "Speakers",
+      "group": "Audio",
+      "choices": [
+        { "label": "Stereo", "set": { "speakers": "2" } },
+        { "label": "5.1 Surround", "set": { "speakers": "6" } }
+      ],
+      "defaults": { "speakers": "2" }
+    },
+    {
+      "id": "vibration",
+      "label": "Vibration",
+      "group": "Controls",
+      "choices": [
+        { "label": "On", "set": { "vibration": "true" } },
+        { "label": "Off", "set": { "vibration": "false" } }
+      ],
+      "defaults": { "vibration": "true" }
+    },
+    {
+      "id": "invert_camera_y",
+      "label": "Invert Camera Up/Down",
+      "group": "Controls",
+      "choices": [
+        { "label": "Off", "set": { "invert_camera_y": "false" } },
+        { "label": "On", "set": { "invert_camera_y": "true" } }
+      ],
+      "defaults": { "invert_camera_y": "false" }
+    }
+  ],
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d12": "11_0" } }
+  }
+}
